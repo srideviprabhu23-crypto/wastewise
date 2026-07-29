@@ -319,7 +319,7 @@ export const CityMap: React.FC<CityMapProps> = ({
             <div className="mt-2 pt-2 border-t border-slate-200">
               <div className="text-[10px] text-slate-500 mb-1 font-medium">Historical Readings (Past 24h):</div>
               <div className="flex items-end gap-1 h-12 bg-slate-50 p-1.5 rounded border border-slate-200">
-                {selectedBin.historicalReadings.map((h, i) => (
+                {(selectedBin.historicalReadings || []).map((h, i) => (
                   <div
                     key={i}
                     className="flex-1 bg-emerald-500 rounded-t"

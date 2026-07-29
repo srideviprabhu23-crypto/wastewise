@@ -106,7 +106,7 @@ export const AnalyticsDashboard: React.FC = () => {
 
       {/* Neighborhood Breakdown Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {neighborhoodSummaries.map((summary: any) => (
+        {(neighborhoodSummaries || []).map((summary: any) => (
           <div key={summary.neighborhood} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-xs">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <span className="font-extrabold text-sm text-slate-900">{summary.neighborhood}</span>

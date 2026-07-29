@@ -5,7 +5,7 @@ export type TruckStatus = 'IDLE' | 'IN_TRANSIT' | 'COLLECTING' | 'MAINTENANCE';
 export type RouteApprovalStatus = 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'IN_PROGRESS' | 'COMPLETED';
 export type TrafficSeverity = 'LIGHT' | 'MODERATE' | 'HEAVY' | 'BLOCKED';
 export type AlertSeverity = 'INFO' | 'WARNING' | 'CRITICAL';
-export type UserRole = 'ADMIN' | 'DISPATCHER' | 'ANALYST';
+export type UserRole = 'ADMIN' | 'DISPATCHER' | 'ANALYST' | 'USER';
 
 export interface HistoricalReading {
   timestamp: string;
@@ -67,6 +67,8 @@ export interface Route {
   reason: string;
   approvalStatus: RouteApprovalStatus;
   modifiedByHuman: boolean;
+  replanned?: boolean;
+  disruptionCause?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -111,9 +113,16 @@ export interface Campaign {
   createdAt: string;
 }
 
+export type AgentName =
+  | 'Bin Density & Waste Composition Agent'
+  | 'Logistics & Dynamic Routing Agent'
+  | 'Recycling Intelligence & Analytics Agent'
+  | 'Civic Campaign & Engagement Agent'
+  | 'Orchestrator';
+
 export interface AgentEvent {
   id: string;
-  agentName: 'Bin Density Agent' | 'Routing Agent' | 'Recycling Analytics Agent' | 'Civic Campaign Agent' | 'Orchestrator';
+  agentName: AgentName | string;
   eventType: string;
   inputSummary: string;
   outputSummary: string;
@@ -122,6 +131,194 @@ export interface AgentEvent {
   latencyMs: number;
   timestamp: string;
   status: 'SUCCESS' | 'WARNING' | 'ERROR';
+  workflowId?: string;
+}
+
+export interface WasteObservationInput {
+  binId: string;
+  zone?: string;
+  timestamp?: string;
+  capacityKg?: number;
+  fillPercentage?: number;
+  fillLevel?: number;
+  estimatedVolumeM3?: number;
+  estimatedWeightKg?: number;
+  wasteObservation?: {
+    plasticBottles?: number;
+    plasticCovers?: number;
+    glassBottles?: number;
+    metalCans?: number;
+    aluminumContainers?: number;
+    paper?: number;
+    cardboard?: number;
+    organicWaste?: number;
+    eWaste?: number;
+    other?: number;
+  };
+  previousFillPercentage?: number;
+  previousTimestamp?: string;
+  imageDescription?: string;
+}
+
+export interface WasteCompositionDetails {
+  plasticBottles: number;
+  plasticCovers: number;
+  glassBottles: number;
+  metalCans: number;
+  aluminumContainers: number;
+  paper: number;
+  cardboard: number;
+  organicWaste: number;
+  eWaste: number;
+  other: number;
+  totalItemCount: number;
+  categoryPercentages: {
+    plastic: number;
+    glass: number;
+    metal: number;
+    paperCardboard: number;
+    organic: number;
+    other: number;
+  };
+  dominantCategory: string;
+  recyclablePercentage: number;
+  organicPercentage: number;
+  contaminationPercentage: number;
+}
+
+export type DensityClassification = 'EMPTY' | 'LOW' | 'NORMAL' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+export type PriorityCode = 'P1' | 'P2' | 'P3' | 'P4' | 'P5';
+
+export interface BinAnalysisResult {
+  binId: string;
+  zone: string;
+  timestamp: string;
+  fillLevel: number;
+  density: DensityClassification;
+  capacityKg: number;
+  estimatedVolumeM3: number;
+  estimatedWeightKg: number;
+  fillRatePctPerHour: number;
+  estimatedTimeToOverflowHours: number;
+  overflowRiskScore: number;
+  overflowRiskLevel: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  priority: PriorityCode;
+  composition: WasteCompositionDetails;
+  decision: string;
+  decisionSummary: string;
+  nextAction: string;
+}
+
+export interface RoutingDecisionResult {
+  routeId: string;
+  truckAssignments: {
+    truckId: string;
+    truckName: string;
+    driverName: string;
+    bins: string[];
+    capacityUtilizationPct: number;
+  }[];
+  estimatedDistanceKm: number;
+  estimatedDurationMin: number;
+  capacityUtilizationPct: number;
+  trafficCondition: TrafficSeverity;
+  roadConstraints: string[];
+  decisionSummary: string;
+  approvalStatus: RouteApprovalStatus;
+  replanned: boolean;
+  disruptionCause?: string;
+}
+
+export interface RecyclingInsightFinding {
+  zone: string;
+  issue: string;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  evidence: {
+    currentPlasticPercentage: number;
+    historicalAverage: number;
+    recyclingRatePct: number;
+    contaminationRatePct: number;
+    anomalyDelta: number;
+  };
+  recommendedAction: string;
+  decisionSummary: string;
+}
+
+export interface CampaignProposalResult {
+  campaignId: string;
+  neighborhood: string;
+  wasteIssue: string;
+  targetAudience: string;
+  campaignStrategy: string;
+  titleEn: string;
+  titleTa: string;
+  explanationEn: string;
+  explanationTa: string;
+  citizenActionEn: string;
+  citizenActionTa: string;
+  posterCopyEn: string;
+  posterCopyTa: string;
+  socialMediaEn: string;
+  socialMediaTa: string;
+  duration: string;
+  expectedImpact: string;
+  priority: 'HIGH' | 'MEDIUM' | 'URGENT';
+  approvalStatus: 'PROPOSED' | 'APPROVED' | 'PUBLISHED';
+  decisionSummary: string;
+}
+
+export interface AgentMessage {
+  id: string;
+  workflowId: string;
+  eventType: string;
+  sourceAgent: AgentName | 'Human Dispatcher' | 'Simulation Engine' | string;
+  targetAgent: AgentName | 'All' | string;
+  payload: any;
+  timestamp: string;
+}
+
+export interface ToolCallLog {
+  id: string;
+  workflowId?: string;
+  agentName: AgentName | string;
+  toolName: string;
+  arguments: any;
+  resultSummary: string;
+  timestamp: string;
+  latencyMs: number;
+}
+
+export interface HumanApprovalRecord {
+  id: string;
+  workflowId: string;
+  entityType: 'ROUTE' | 'CAMPAIGN';
+  entityId: string;
+  action: 'APPROVED' | 'REJECTED' | 'REOPTIMIZED' | 'MODIFIED';
+  comments?: string;
+  actionBy: string;
+  timestamp: string;
+}
+
+export interface SharedWorkflowState {
+  workflowId: string;
+  timestamp: string;
+  trigger: string;
+  currentAgent: AgentName | string;
+  workflowStatus: 'INITIATED' | 'PROCESSING' | 'AWAITING_HUMAN_APPROVAL' | 'REOPTIMIZING' | 'COMPLETED' | 'FAILED';
+  binAnalysis: BinAnalysisResult | null;
+  wasteComposition: WasteCompositionDetails | null;
+  criticalBins: string[];
+  truckStatus: Truck[];
+  traffic: TrafficEvent[];
+  roadClosures: RoadClosure[];
+  routes: Route[];
+  analyticsFindings: RecyclingInsightFinding | null;
+  campaign: CampaignProposalResult | null;
+  agentMessages: AgentMessage[];
+  toolCalls: ToolCallLog[];
+  humanApprovals: HumanApprovalRecord[];
+  errors: string[];
+  timestamps: Record<string, string>;
 }
 
 export interface TrafficEvent {
@@ -173,6 +370,15 @@ export interface User {
   email: string;
   role: UserRole;
   avatar?: string;
+  phone?: string;
+  isActive?: boolean;
+  isEmailVerified?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  lastLoginAt?: string;
+  passwordHash?: string;
+  resetPasswordToken?: string;
+  resetPasswordExpires?: string;
 }
 
 export interface SystemMetrics {

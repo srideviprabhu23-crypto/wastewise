@@ -12,6 +12,7 @@ import { CampaignManager } from './components/campaigns/CampaignManager.js';
 import { SimulatorPanel } from './components/simulation/SimulatorPanel.js';
 import { AlertsPanel } from './components/alerts/AlertsPanel.js';
 import { CitizenReporting } from './components/reports/CitizenReporting.js';
+import { LoginPage } from './components/auth/LoginPage.js';
 import { api } from './services/api.js';
 import {
   Bin,
@@ -22,6 +23,7 @@ import {
   SystemAlert,
   Campaign,
   UserRole,
+  User,
   TrafficEvent,
   RoadClosure,
   CitizenReport,
@@ -31,6 +33,9 @@ import {
 export default function App() {
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [currentRole, setRole] = useState<UserRole>('DISPATCHER');
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [showLoginPage, setShowLoginPage] = useState(true);
+  const [authChecking, setAuthChecking] = useState(true);
 
   const [bins, setBins] = useState<Bin[]>([]);
   const [trucks, setTrucks] = useState<Truck[]>([]);
@@ -45,6 +50,46 @@ export default function App() {
 
   const [demoActive, setDemoActive] = useState(false);
   const [demoStepInfo, setDemoStepInfo] = useState<{ stepNumber: number; stepName: string; description: string } | null>(null);
+
+  // Authenticate session on startup
+  useEffect(() => {
+    async function initAuth() {
+      try {
+        const res = await api.getMe();
+        if (res.success && res.user) {
+          setCurrentUser(res.user);
+          setRole(res.user.role);
+          setShowLoginPage(false);
+        } else {
+          setCurrentUser(null);
+          setShowLoginPage(true);
+        }
+      } catch {
+        setCurrentUser(null);
+        setShowLoginPage(true);
+      } finally {
+        setAuthChecking(false);
+      }
+    }
+    initAuth();
+  }, []);
+
+  // Enforce role-appropriate tab access
+  useEffect(() => {
+    if (!currentUser) return;
+    const role = currentUser.role;
+    const allowedTabsMap: Record<UserRole, string[]> = {
+      ADMIN: ['dashboard', 'map', 'bins', 'trucks', 'routes', 'reports', 'agents', 'analytics', 'campaigns', 'alerts', 'simulation'],
+      DISPATCHER: ['dashboard', 'map', 'bins', 'trucks', 'routes', 'reports', 'alerts', 'simulation'],
+      ANALYST: ['dashboard', 'reports', 'analytics', 'campaigns', 'alerts'],
+      USER: ['dashboard', 'campaigns', 'reports', 'alerts']
+    };
+
+    const allowed = allowedTabsMap[role] || allowedTabsMap.ADMIN;
+    if (!allowed.includes(activeTab)) {
+      setActiveTab('dashboard');
+    }
+  }, [currentUser, currentRole, activeTab]);
 
   // Fetch state from API
   const refreshData = async () => {
@@ -204,11 +249,35 @@ export default function App() {
   const pendingRoutesCount = routes.filter(r => r.approvalStatus === 'PENDING_APPROVAL').length;
   const pendingReportsCount = citizenReports.filter(r => r.status === 'PENDING_VERIFICATION').length;
 
+  if (showLoginPage || !currentUser) {
+    return (
+      <LoginPage
+        onLoginSuccess={(user) => {
+          setCurrentUser(user);
+          setRole(user.role);
+          setShowLoginPage(false);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans antialiased selection:bg-emerald-600 selection:text-white">
       <Header
         currentRole={currentRole}
-        setRole={setRole}
+        setRole={(role) => {
+          setRole(role);
+          if (currentUser) {
+            setCurrentUser({ ...currentUser, role });
+          }
+        }}
+        currentUser={currentUser}
+        onLogout={async () => {
+          await api.logout();
+          setCurrentUser(null);
+          setShowLoginPage(true);
+        }}
+        onOpenLogin={() => setShowLoginPage(true)}
         alerts={alerts}
         onStartDemo={handleStartDemo}
         demoActive={demoActive}
@@ -224,6 +293,7 @@ export default function App() {
           criticalBinsCount={criticalBinsCount}
           pendingRoutesCount={pendingRoutesCount}
           pendingReportsCount={pendingReportsCount}
+          userRole={currentRole}
         />
 
         <main className="flex-1 overflow-y-auto bg-slate-50">

@@ -105,7 +105,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
 
       {/* Campaigns List */}
       <div className="space-y-6">
-        {campaigns.map((camp) => (
+        {(campaigns || []).map((camp) => (
           <div key={camp.id} className="bg-white border border-slate-200 rounded-xl p-5 shadow-xs space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
               <div className="flex items-center space-x-3">

@@ -126,7 +126,7 @@ export const ControlDashboard: React.FC<ControlDashboardProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {agentStatuses.map((agent) => (
+          {(agentStatuses || []).map((agent) => (
             <div
               key={agent.id}
               className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between hover:border-emerald-300 transition-all shadow-xs"
@@ -166,7 +166,7 @@ export const ControlDashboard: React.FC<ControlDashboardProps> = ({
           </div>
 
           <div className="mt-3 space-y-3 overflow-y-auto max-h-[360px] pr-1">
-            {agentEvents.slice(0, 6).map((evt) => (
+            {(agentEvents || []).slice(0, 6).map((evt) => (
               <div
                 key={evt.id}
                 className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1.5 transition-all hover:border-slate-300"

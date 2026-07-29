@@ -1,19 +1,98 @@
 import express from 'express';
 import path from 'path';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import cookieParser from 'cookie-parser';
+import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import { store } from './server/db/store.js';
+import { connectToDatabase, isMongoConnected } from './server/db/mongodb.js';
+import { MongoUserModel } from './server/db/models/User.js';
 import { processBinDensityAnalysis } from './server/agents/binDensityAgent.js';
-import { processLogisticsRouting } from './server/agents/routingAgent.js';
+import { processRoutingOptimization, handleRoadClosureDisruption } from './server/agents/routingAgent.js';
 import { processRecyclingAnalytics } from './server/agents/analyticsAgent.js';
 import { processCampaignGeneration } from './server/agents/campaignAgent.js';
-import { runMultiAgentOrchestration } from './server/workflows/orchestrator.js';
+import { WorkflowOrchestrator } from './server/workflows/orchestrator.js';
 import { SimulationEngine } from './server/simulation/simulator.js';
+import { User } from './src/types.js';
+
+const JWT_SECRET = process.env.JWT_SECRET || 'wastewise_super_secret_jwt_key_2026';
+
+// Auth Rate Limiter
+const authRateLimits = new Map<string, { count: number; resetAt: number }>();
+
+function authRateLimiter(req: any, res: any, next: any) {
+  const ip = req.ip || req.headers['x-forwarded-for'] || '127.0.0.1';
+  const now = Date.now();
+  const windowMs = 60 * 1000; // 1 minute
+  const maxRequests = 25;
+
+  const current = authRateLimits.get(ip);
+  if (!current || now > current.resetAt) {
+    authRateLimits.set(ip, { count: 1, resetAt: now + windowMs });
+    return next();
+  }
+
+  if (current.count >= maxRequests) {
+    return res.status(429).json({
+      success: false,
+      message: 'Too many authentication attempts. Please wait a minute before trying again.'
+    });
+  }
+
+  current.count++;
+  next();
+}
+
+// Auth Middleware
+function authenticateToken(req: any, res: any, next: any) {
+  const authHeader = req.headers['authorization'];
+  let token = authHeader && authHeader.split(' ')[1];
+
+  if (!token && req.cookies && req.cookies.wastewise_token) {
+    token = req.cookies.wastewise_token;
+  }
+
+  if (!token) {
+    return res.status(401).json({ success: false, message: 'Authentication required. Please sign in.' });
+  }
+
+  jwt.verify(token, JWT_SECRET, (err: any, decoded: any) => {
+    if (err) {
+      return res.status(401).json({ success: false, message: 'Invalid or expired authentication session.' });
+    }
+
+    const user = store.getUserById(decoded.id) || store.getUserByEmail(decoded.email);
+    if (!user) {
+      return res.status(401).json({ success: false, message: 'User account not found.' });
+    }
+
+    if (user.isActive === false) {
+      return res.status(403).json({ success: false, message: 'Your account has been deactivated.' });
+    }
+
+    req.user = user;
+    next();
+  });
+}
+
+function requireRole(allowedRoles: string[]) {
+  return (req: any, res: any, next: any) => {
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Insufficient role permissions.' });
+    }
+    next();
+  };
+}
 
 async function startServer() {
+  await connectToDatabase();
+
   const app = express();
   const PORT = 3000;
 
   app.use(express.json({ limit: '10mb' }));
+  app.use(cookieParser());
 
   // ==========================================
   // REST API ENDPOINTS
@@ -21,7 +100,409 @@ async function startServer() {
 
   // Health
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', service: 'WasteWise Multi-Agent Platform', timestamp: new Date().toISOString() });
+    res.json({
+      status: 'ok',
+      service: 'WasteWise Multi-Agent Platform',
+      mongoConnected: isMongoConnected(),
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  // ==========================================
+  // AUTHENTICATION ENDPOINTS (PHASE 2)
+  // ==========================================
+
+  // 1. REGISTER USER (Public - ALWAYS creates role: 'USER')
+  app.post('/api/auth/register', authRateLimiter, async (req, res) => {
+    try {
+      const { name, fullName, email, password, confirmPassword, phone, termsAccepted } = req.body;
+      const displayName = (fullName || name || '').trim();
+
+      if (!displayName) {
+        return res.status(400).json({ success: false, message: 'Please enter your name.' });
+      }
+
+      if (!email || !email.includes('@') || !email.includes('.')) {
+        return res.status(400).json({ success: false, message: 'Please enter a valid email.' });
+      }
+
+      if (!password || password.length < 8) {
+        return res.status(400).json({ success: false, message: 'Password must contain at least 8 characters.' });
+      }
+
+      if (confirmPassword !== undefined && password !== confirmPassword) {
+        return res.status(400).json({ success: false, message: 'Passwords do not match.' });
+      }
+
+      if (termsAccepted === false) {
+        return res.status(400).json({ success: false, message: 'You must accept the Terms & Conditions.' });
+      }
+
+      const cleanEmail = email.trim().toLowerCase();
+      const existingUser = store.getUserByEmail(cleanEmail);
+      if (existingUser) {
+        return res.status(409).json({ success: false, message: 'An account with this email already exists.' });
+      }
+
+      // SECURITY CRITICAL: Public signup ALWAYS assigns role = 'USER'
+      const passwordHash = bcrypt.hashSync(password, 10);
+      const nowIso = new Date().toISOString();
+      const userId = `USR-${Date.now()}`;
+
+      const newUser: User = {
+        id: userId,
+        name: displayName,
+        email: cleanEmail,
+        role: 'USER', // FORCED SECURITY BOUNDARY
+        avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=0D9488&color=fff`,
+        phone: phone ? phone.trim() : undefined,
+        isActive: true,
+        isEmailVerified: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash
+      };
+
+      store.addUser(newUser);
+
+      if (isMongoConnected()) {
+        try {
+          await MongoUserModel.create(newUser);
+        } catch (err) {
+          console.warn('[MongoDB] Registration sync notice:', err);
+        }
+      }
+
+      const safeUser = store.sanitizeUser(newUser);
+      const token = jwt.sign({ id: safeUser.id, email: safeUser.email, role: safeUser.role }, JWT_SECRET, { expiresIn: '24h' });
+
+      res.cookie('wastewise_token', token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        maxAge: 24 * 60 * 60 * 1000
+      });
+
+      res.status(201).json({
+        success: true,
+        message: 'Account registered successfully.',
+        token,
+        user: safeUser
+      });
+    } catch (err: any) {
+      console.error('[API/Auth/Register] Error:', err);
+      res.status(500).json({ success: false, message: err.message || 'Internal server error during registration.' });
+    }
+  });
+
+  // 2. LOGIN API
+  app.post('/api/auth/login', authRateLimiter, async (req, res) => {
+    try {
+      const { email, password } = req.body;
+
+      if (!email || !password) {
+        return res.status(400).json({ success: false, message: 'Please enter both email and password.' });
+      }
+
+      const cleanEmail = email.trim().toLowerCase();
+      const user = store.getUserByEmail(cleanEmail);
+
+      if (!user || !user.passwordHash) {
+        return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+      }
+
+      if (user.isActive === false) {
+        return res.status(403).json({ success: false, message: 'Your account has been deactivated. Please contact administrator.' });
+      }
+
+      const passwordValid = bcrypt.compareSync(password, user.passwordHash);
+      if (!passwordValid) {
+        return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+      }
+
+      const updatedUser = store.updateUser(user.id, { lastLoginAt: new Date().toISOString() }) || user;
+
+      if (isMongoConnected()) {
+        try {
+          await (MongoUserModel as any).updateOne({ id: user.id }, { lastLoginAt: updatedUser.lastLoginAt });
+        } catch (err) {
+          console.warn('[MongoDB] Login sync notice:', err);
+        }
+      }
+
+      const safeUser = store.sanitizeUser(updatedUser);
+      const token = jwt.sign({ id: safeUser.id, email: safeUser.email, role: safeUser.role }, JWT_SECRET, { expiresIn: '24h' });
+
+      res.cookie('wastewise_token', token, {
+        httpOnly: true,
+        sameSite: 'lax',
+        maxAge: 24 * 60 * 60 * 1000
+      });
+
+      res.json({
+        success: true,
+        message: 'Authenticated successfully.',
+        token,
+        user: safeUser
+      });
+    } catch (err: any) {
+      console.error('[API/Auth/Login] Error:', err);
+      res.status(500).json({ success: false, message: 'Internal server error during login.' });
+    }
+  });
+
+  // 3. LOGOUT API
+  app.post('/api/auth/logout', (req, res) => {
+    res.clearCookie('wastewise_token');
+    res.json({ success: true, message: 'Successfully logged out.' });
+  });
+
+  // 4. ME (Session Verification)
+  app.get('/api/auth/me', (req, res) => {
+    const authHeader = req.headers['authorization'];
+    let token = authHeader && authHeader.split(' ')[1];
+
+    if (!token && req.cookies && req.cookies.wastewise_token) {
+      token = req.cookies.wastewise_token;
+    }
+
+    if (!token) {
+      return res.status(401).json({ success: false, message: 'No active authentication session.' });
+    }
+
+    jwt.verify(token, JWT_SECRET, (err: any, decoded: any) => {
+      if (err) {
+        res.clearCookie('wastewise_token');
+        return res.status(401).json({ success: false, message: 'Your session has expired. Please log in again.' });
+      }
+
+      const user = store.getUserById(decoded.id) || store.getUserByEmail(decoded.email);
+      if (!user) {
+        res.clearCookie('wastewise_token');
+        return res.status(404).json({ success: false, message: 'User account not found.' });
+      }
+
+      if (user.isActive === false) {
+        res.clearCookie('wastewise_token');
+        return res.status(403).json({ success: false, message: 'Your account has been deactivated.' });
+      }
+
+      res.json({
+        success: true,
+        user: store.sanitizeUser(user)
+      });
+    });
+  });
+
+  // 5. FORGOT PASSWORD API
+  app.post('/api/auth/forgot-password', authRateLimiter, async (req, res) => {
+    try {
+      const { email } = req.body;
+
+      if (!email || !email.includes('@')) {
+        return res.status(400).json({ success: false, message: 'Please enter a valid email.' });
+      }
+
+      const cleanEmail = email.trim().toLowerCase();
+      const user = store.getUserByEmail(cleanEmail);
+
+      if (user) {
+        const resetToken = crypto.randomBytes(32).toString('hex');
+        const resetExpires = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+
+        store.updateUser(user.id, {
+          resetPasswordToken: resetToken,
+          resetPasswordExpires: resetExpires
+        });
+
+        if (isMongoConnected()) {
+          try {
+            await (MongoUserModel as any).updateOne({ id: user.id }, {
+              resetPasswordToken: resetToken,
+              resetPasswordExpires: resetExpires
+            });
+          } catch (err) {
+            console.warn('[MongoDB] Forgot password sync notice:', err);
+          }
+        }
+      }
+
+      // Security requirement: Generic message to avoid email enumeration
+      res.json({
+        success: true,
+        message: 'If an account exists for this email, password reset instructions will be sent.'
+      });
+    } catch (err: any) {
+      console.error('[API/Auth/ForgotPassword] Error:', err);
+      res.status(500).json({ success: false, message: 'Internal server error processing reset request.' });
+    }
+  });
+
+  // 6. RESET PASSWORD API
+  app.post(['/api/auth/reset-password/:token', '/api/auth/reset-password'], authRateLimiter, async (req, res) => {
+    try {
+      const token = req.params.token || req.body.token;
+      const { newPassword, password, confirmPassword } = req.body;
+      const targetPassword = newPassword || password;
+
+      if (!token) {
+        return res.status(400).json({ success: false, message: 'Password reset token is required.' });
+      }
+
+      if (!targetPassword || targetPassword.length < 8) {
+        return res.status(400).json({ success: false, message: 'Password must contain at least 8 characters.' });
+      }
+
+      if (confirmPassword !== undefined && targetPassword !== confirmPassword) {
+        return res.status(400).json({ success: false, message: 'Passwords do not match.' });
+      }
+
+      const user = store.getUserByResetToken(token);
+      if (!user || !user.resetPasswordExpires) {
+        return res.status(400).json({ success: false, message: 'Invalid or expired password reset token.' });
+      }
+
+      if (new Date(user.resetPasswordExpires).getTime() < Date.now()) {
+        return res.status(400).json({ success: false, message: 'Password reset token has expired.' });
+      }
+
+      const passwordHash = bcrypt.hashSync(targetPassword, 10);
+      store.updateUser(user.id, {
+        passwordHash,
+        resetPasswordToken: undefined,
+        resetPasswordExpires: undefined
+      });
+
+      if (isMongoConnected()) {
+        try {
+          await (MongoUserModel as any).updateOne({ id: user.id }, {
+            passwordHash,
+            resetPasswordToken: null,
+            resetPasswordExpires: null
+          });
+        } catch (err) {
+          console.warn('[MongoDB] Reset password sync notice:', err);
+        }
+      }
+
+      res.json({
+        success: true,
+        message: 'Password successfully updated.'
+      });
+    } catch (err: any) {
+      console.error('[API/Auth/ResetPassword] Error:', err);
+      res.status(500).json({ success: false, message: 'Internal server error processing password reset.' });
+    }
+  });
+
+  // 7. CHANGE PASSWORD API (Protected)
+  app.post('/api/auth/change-password', authenticateToken, async (req, res) => {
+    try {
+      const { currentPassword, newPassword, confirmPassword } = req.body;
+
+      if (!currentPassword) {
+        return res.status(400).json({ success: false, message: 'Please enter your current password.' });
+      }
+
+      if (!newPassword || newPassword.length < 8) {
+        return res.status(400).json({ success: false, message: 'New password must contain at least 8 characters.' });
+      }
+
+      if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+        return res.status(400).json({ success: false, message: 'New passwords do not match.' });
+      }
+
+      const user = store.getUserById((req as any).user.id);
+      if (!user || !user.passwordHash) {
+        return res.status(400).json({ success: false, message: 'Invalid user account.' });
+      }
+
+      const validCurrent = bcrypt.compareSync(currentPassword, user.passwordHash);
+      if (!validCurrent) {
+        return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
+      }
+
+      const passwordHash = bcrypt.hashSync(newPassword, 10);
+      store.updateUser(user.id, { passwordHash });
+
+      if (isMongoConnected()) {
+        try {
+          await (MongoUserModel as any).updateOne({ id: user.id }, { passwordHash });
+        } catch (err) {
+          console.warn('[MongoDB] Change password sync notice:', err);
+        }
+      }
+
+      res.json({
+        success: true,
+        message: 'Your password has been changed successfully.'
+      });
+    } catch (err: any) {
+      console.error('[API/Auth/ChangePassword] Error:', err);
+      res.status(500).json({ success: false, message: 'Internal server error changing password.' });
+    }
+  });
+
+  // 8. GOOGLE AUTH (Preserved)
+  app.post('/api/auth/google', authRateLimiter, (req, res) => {
+    const { email, name, avatar } = req.body;
+
+    if (!email) {
+      return res.status(400).json({ success: false, message: 'Google account email is required.' });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    let user = store.getUserByEmail(cleanEmail);
+
+    if (!user) {
+      const isDomainAdmin = cleanEmail.includes('admin') || cleanEmail.includes('gov');
+      const assignedRole = isDomainAdmin ? 'ADMIN' : 'USER';
+      const userName = name || cleanEmail.split('@')[0].replace('.', ' ').toUpperCase();
+      const userAvatar = avatar || `https://ui-avatars.com/api/?name=${encodeURIComponent(userName)}&background=0D9488&color=fff`;
+
+      const nowIso = new Date().toISOString();
+      user = {
+        id: `USR-G-${Math.floor(Math.random() * 9000 + 1000)}`,
+        name: userName,
+        email: cleanEmail,
+        role: assignedRole,
+        avatar: userAvatar,
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+
+      store.addUser(user);
+    }
+
+    const safeUser = store.sanitizeUser(user);
+    const token = jwt.sign({ id: safeUser.id, email: safeUser.email, role: safeUser.role }, JWT_SECRET, { expiresIn: '24h' });
+
+    res.cookie('wastewise_token', token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      maxAge: 24 * 60 * 60 * 1000
+    });
+
+    res.json({
+      success: true,
+      token,
+      user: safeUser
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    res.json({ success: true, message: 'Successfully logged out.' });
+  });
+
+  app.get('/api/auth/users', authenticateToken, requireRole(['ADMIN']), (req, res) => {
+    const usersWithoutHash = store.users.map(({ passwordHash, resetPasswordToken, resetPasswordExpires, ...u }) => u);
+    res.json({ success: true, count: usersWithoutHash.length, data: usersWithoutHash });
+  });
+
+  app.get('/api/admin/users', authenticateToken, requireRole(['ADMIN']), (req, res) => {
+    const usersWithoutHash = store.users.map(({ passwordHash, resetPasswordToken, resetPasswordExpires, ...u }) => u);
+    res.json({ success: true, count: usersWithoutHash.length, data: usersWithoutHash });
   });
 
   // Bins API
@@ -58,8 +539,8 @@ async function startServer() {
 
   app.post('/api/bins/scan', async (req, res) => {
     try {
-      const { binId, fillLevel, wasteType, imageDescription } = req.body;
-      const result = await processBinDensityAnalysis({ binId, fillLevel, wasteType, imageDescription });
+      const { binId, fillLevel, imageDescription } = req.body;
+      const result = await processBinDensityAnalysis({ binId, fillPercentage: fillLevel || 85, imageDescription });
       res.json({ success: true, data: result });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message });
@@ -84,8 +565,8 @@ async function startServer() {
 
   app.post('/api/routes/optimize', async (req, res) => {
     try {
-      const { targetBinIds, targetTruckIds, maxBinsPerTruck } = req.body;
-      const result = await processLogisticsRouting({ targetBinIds, targetTruckIds, maxBinsPerTruck });
+      const { targetBinIds } = req.body;
+      const result = await processRoutingOptimization(targetBinIds || []);
       res.json({ success: true, data: result });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message });
@@ -166,17 +647,42 @@ async function startServer() {
     res.json({ success: true, message: 'Route manually modified by dispatcher', data: route });
   });
 
+  app.post('/api/routes/:id/approve', async (req, res) => {
+    const route = store.routes.find(r => r.id === req.params.id || r.routeId === req.params.id);
+    if (!route) return res.status(404).json({ success: false, message: 'Route not found' });
+
+    const result = await WorkflowOrchestrator.handleHumanApproval(
+      route.routeId,
+      'ROUTE',
+      route.id,
+      'APPROVED',
+      req.body.comments || 'Approved by dispatcher'
+    );
+
+    res.json({ success: true, message: 'Route approved and dispatched to truck driver', data: route, approval: result });
+  });
+
+  app.post('/api/routes/:id/reject', async (req, res) => {
+    const route = store.routes.find(r => r.id === req.params.id || r.routeId === req.params.id);
+    if (!route) return res.status(404).json({ success: false, message: 'Route not found' });
+
+    const result = await WorkflowOrchestrator.handleHumanApproval(
+      route.routeId,
+      'ROUTE',
+      route.id,
+      'REJECTED',
+      req.body.comments || 'Rejected by dispatcher'
+    );
+
+    res.json({ success: true, message: 'Route rejected and re-optimization triggered', data: route, approval: result });
+  });
+
   app.post('/api/routes/:id/reoptimize', async (req, res) => {
     try {
       const route = store.routes.find(r => r.id === req.params.id || r.routeId === req.params.id);
       if (!route) return res.status(404).json({ success: false, message: 'Route not found' });
 
-      // Re-run VRP solver for the assigned bins
-      const result = await processLogisticsRouting({
-        targetBinIds: route.assignedBinIds,
-        targetTruckIds: [route.truckId]
-      });
-
+      const result = await processRoutingOptimization(route.assignedBinIds);
       res.json({ success: true, message: 'Route reoptimized considering new traffic/road conditions', data: result });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message });
@@ -186,8 +692,8 @@ async function startServer() {
   // Analytics API
   app.get('/api/analytics', async (req, res) => {
     try {
-      const summary = await processRecyclingAnalytics();
-      res.json({ success: true, data: summary });
+      const finding = await processRecyclingAnalytics();
+      res.json({ success: true, data: finding });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message });
     }
@@ -200,12 +706,27 @@ async function startServer() {
 
   app.post('/api/campaigns/generate', async (req, res) => {
     try {
-      const { neighborhood, wasteIssue, targetAudience } = req.body;
-      const campaign = await processCampaignGeneration({ neighborhood, wasteIssue, targetAudience });
+      const { neighborhood, wasteIssue } = req.body;
+      const campaign = await processCampaignGeneration({ zone: neighborhood || 'Ukkadam', issue: wasteIssue || 'High Plastic Packaging' });
       res.json({ success: true, data: campaign });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message });
     }
+  });
+
+  app.post('/api/campaigns/:id/approve', async (req, res) => {
+    const campaign = store.campaigns.find(c => c.id === req.params.id);
+    if (!campaign) return res.status(404).json({ success: false, message: 'Campaign not found' });
+
+    const result = await WorkflowOrchestrator.handleHumanApproval(
+      'WORKFLOW-CAMPAIGN',
+      'CAMPAIGN',
+      campaign.id,
+      'APPROVED',
+      req.body.comments || 'Approved by administrator'
+    );
+
+    res.json({ success: true, message: 'Campaign approved and published successfully', data: campaign, approval: result });
   });
 
   app.post('/api/campaigns/:id/publish', (req, res) => {
@@ -219,11 +740,50 @@ async function startServer() {
 
   // Agents API
   app.get('/api/agents/status', (req, res) => {
+    store.ensureFourAgents();
     res.json({ success: true, data: store.agentStatuses });
   });
 
   app.get('/api/agents/events', (req, res) => {
     res.json({ success: true, count: store.agentEvents.length, data: store.agentEvents });
+  });
+
+  app.get('/api/agents/workflows', (req, res) => {
+    res.json({ success: true, count: store.workflowRuns.length, data: store.workflowRuns });
+  });
+
+  app.get('/api/agents/workflows/:id', (req, res) => {
+    const wf = store.workflowRuns.find(w => w.workflowId === req.params.id);
+    if (!wf) return res.status(404).json({ success: false, message: 'Workflow run not found' });
+    res.json({ success: true, data: wf });
+  });
+
+  app.get('/api/agents/messages', (req, res) => {
+    res.json({ success: true, count: store.agentMessages.length, data: store.agentMessages });
+  });
+
+  app.get('/api/agents/tool-calls', (req, res) => {
+    res.json({ success: true, count: store.toolCalls.length, data: store.toolCalls });
+  });
+
+  app.post('/api/agents/workflows', async (req, res) => {
+    try {
+      const { triggerReason, binInput } = req.body;
+      const wf = WorkflowOrchestrator.createWorkflow(triggerReason || 'Manual Workflow Execution');
+      const resultState = await WorkflowOrchestrator.executeStep(wf.workflowId, binInput);
+      res.json({ success: true, data: resultState });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e.message });
+    }
+  });
+
+  app.post('/api/agents/workflows/demo', async (req, res) => {
+    try {
+      const demoState = await WorkflowOrchestrator.runFullAutomatedDemo();
+      res.json({ success: true, message: '22-Step Automated Multi-Agent Pipeline Completed Successfully', data: demoState });
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e.message });
+    }
   });
 
   // Traffic & Closures
@@ -270,13 +830,10 @@ async function startServer() {
 
   app.post('/api/orchestration/trigger', async (req, res) => {
     try {
-      const { triggerType, binId, neighborhood } = req.body;
-      const result = await runMultiAgentOrchestration({
-        triggerType: triggerType || 'MANUAL_OPTIMIZE',
-        binId,
-        neighborhood
-      });
-      res.json({ success: true, data: result });
+      const { triggerType } = req.body;
+      const wf = WorkflowOrchestrator.createWorkflow(triggerType || 'MANUAL_OPTIMIZE');
+      const state = await WorkflowOrchestrator.executeStep(wf.workflowId);
+      res.json({ success: true, data: state });
     } catch (e: any) {
       res.status(500).json({ success: false, error: e.message });
     }

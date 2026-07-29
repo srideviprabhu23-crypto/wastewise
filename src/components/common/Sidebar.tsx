@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Users
 } from 'lucide-react';
+import { UserRole } from '../../types.js';
 
 interface SidebarProps {
   activeTab: string;
@@ -20,6 +21,7 @@ interface SidebarProps {
   criticalBinsCount: number;
   pendingRoutesCount: number;
   pendingReportsCount?: number;
+  userRole?: UserRole;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -27,39 +29,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setActiveTab,
   criticalBinsCount,
   pendingRoutesCount,
-  pendingReportsCount = 0
+  pendingReportsCount = 0,
+  userRole = 'ADMIN'
 }) => {
-  const navItems = [
-    { id: 'dashboard', label: 'Control Center', icon: LayoutDashboard },
-    { id: 'map', label: 'Live GIS Map', icon: Map },
+  const allNavItems = [
+    { id: 'dashboard', label: 'Control Center', icon: LayoutDashboard, roles: ['ADMIN', 'DISPATCHER', 'ANALYST'] },
+    { id: 'map', label: 'Live GIS Map', icon: Map, roles: ['ADMIN', 'DISPATCHER'] },
     {
       id: 'bins',
       label: 'Bins Management',
       icon: Trash2,
       badge: criticalBinsCount > 0 ? `${criticalBinsCount} Alert` : null,
-      badgeColor: 'bg-rose-500'
+      badgeColor: 'bg-rose-500',
+      roles: ['ADMIN', 'DISPATCHER']
     },
-    { id: 'trucks', label: 'Fleet & Trucks', icon: Truck },
+    { id: 'trucks', label: 'Fleet & Trucks', icon: Truck, roles: ['ADMIN', 'DISPATCHER'] },
     {
       id: 'routes',
       label: 'AI Dispatch Routes',
       icon: RouteIcon,
       badge: pendingRoutesCount > 0 ? `${pendingRoutesCount} Pending` : null,
-      badgeColor: 'bg-amber-500'
+      badgeColor: 'bg-amber-500',
+      roles: ['ADMIN', 'DISPATCHER']
     },
     {
       id: 'reports',
       label: 'Citizen Crowdsource',
       icon: Users,
       badge: pendingReportsCount > 0 ? `${pendingReportsCount} New` : null,
-      badgeColor: 'bg-teal-600'
+      badgeColor: 'bg-teal-600',
+      roles: ['ADMIN', 'DISPATCHER', 'ANALYST']
     },
-    { id: 'agents', label: 'AI Specialist Agents', icon: Bot },
-    { id: 'analytics', label: 'Recycling Analytics', icon: BarChart3 },
-    { id: 'campaigns', label: 'Civic Campaigns', icon: Megaphone },
-    { id: 'alerts', label: 'System Alerts', icon: Bell },
-    { id: 'simulation', label: 'City Simulator', icon: Sliders }
+    { id: 'agents', label: 'AI Specialist Agents', icon: Bot, roles: ['ADMIN'] },
+    { id: 'analytics', label: 'Recycling Analytics', icon: BarChart3, roles: ['ADMIN', 'ANALYST'] },
+    { id: 'campaigns', label: 'Civic Campaigns', icon: Megaphone, roles: ['ADMIN', 'ANALYST'] },
+    { id: 'alerts', label: 'System Alerts', icon: Bell, roles: ['ADMIN', 'DISPATCHER', 'ANALYST'] },
+    { id: 'simulation', label: 'City Simulator', icon: Sliders, roles: ['ADMIN', 'DISPATCHER'] }
   ];
+
+  const navItems = allNavItems.filter(item => item.roles.includes(userRole));
 
   return (
     <aside className="w-64 bg-white border-r border-slate-200 text-slate-700 flex flex-col justify-between shrink-0 min-h-[calc(100vh-65px)] shadow-xs">

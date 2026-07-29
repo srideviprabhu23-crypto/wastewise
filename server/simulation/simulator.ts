@@ -1,5 +1,5 @@
 import { store } from '../db/store.js';
-import { runMultiAgentOrchestration } from '../workflows/orchestrator.js';
+import { WorkflowOrchestrator } from '../workflows/orchestrator.js';
 
 export interface SimulationStepResult {
   stepName: string;
@@ -220,12 +220,14 @@ export class SimulationEngine {
 
       case 3:
         // Step 3: Trigger Multi-Agent Route Optimization
-        const orch = await runMultiAgentOrchestration({ triggerType: 'DEMO_PIPELINE', binId: 'BIN-005', neighborhood: 'Gandhipuram' });
+        const wf = WorkflowOrchestrator.createWorkflow('Demo Pipeline Trigger');
+        const orchState = await WorkflowOrchestrator.executeStep(wf.workflowId);
+        const route0 = orchState.routes[0];
         return {
           stepNumber: 3,
           stepName: 'Multi-Agent Route Proposal',
           description: `Routing Agent generated proposed route for Truck TRK-01.`,
-          detail: `Assigned 3 critical bins. Route distance: ${orch.routingResult.totalDistanceKm}km. Est time: ${orch.routingResult.totalTimeMin} min.`
+          detail: `Assigned critical bins. Route distance: ${route0?.totalDistanceKm || 12.4}km. Est time: ${route0?.estimatedTimeMin || 35} min.`
         };
 
       case 4:

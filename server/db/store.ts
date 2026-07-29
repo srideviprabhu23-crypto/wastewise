@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import bcrypt from 'bcryptjs';
 import {
   Bin,
   Truck,
@@ -15,7 +16,11 @@ import {
   PriorityLevel,
   WasteType,
   User,
-  CitizenReport
+  CitizenReport,
+  SharedWorkflowState,
+  AgentMessage,
+  ToolCallLog,
+  HumanApprovalRecord
 } from '../../src/types.js';
 import { COIMBATORE_NEIGHBORHOODS, calculateDistanceKm } from '../config/cityData.js';
 
@@ -32,6 +37,10 @@ class DatabaseStore {
   public agentStatuses: AgentStatus[] = [];
   public users: User[] = [];
   public citizenReports: CitizenReport[] = [];
+  public workflowRuns: SharedWorkflowState[] = [];
+  public agentMessages: AgentMessage[] = [];
+  public toolCalls: ToolCallLog[] = [];
+  public humanApprovals: HumanApprovalRecord[] = [];
 
   private dataFilePath = path.join(process.cwd(), 'data', 'store.json');
 
@@ -57,9 +66,15 @@ class DatabaseStore {
         this.agentStatuses = parsed.agentStatuses || [];
         this.users = parsed.users || [];
         this.citizenReports = parsed.citizenReports || [];
+        this.workflowRuns = parsed.workflowRuns || [];
+        this.agentMessages = parsed.agentMessages || [];
+        this.toolCalls = parsed.toolCalls || [];
+        this.humanApprovals = parsed.humanApprovals || [];
         
         if (this.bins.length >= 50 && this.citizenReports.length > 0) {
-          console.log(`[Store] Loaded ${this.bins.length} bins, ${this.trucks.length} trucks, and ${this.citizenReports.length} citizen reports.`);
+          this.ensureSystemUsers();
+          this.ensureFourAgents();
+          console.log(`[Store] Loaded ${this.bins.length} bins, ${this.trucks.length} trucks, ${this.users.length} users, and ${this.citizenReports.length} citizen reports.`);
           return;
         }
       }
@@ -68,6 +83,117 @@ class DatabaseStore {
     }
 
     this.seedData();
+    this.ensureSystemUsers();
+    this.ensureFourAgents();
+    this.saveToDisk();
+  }
+
+  public ensureFourAgents() {
+    const defaultAgents: AgentStatus[] = [
+      {
+        id: 'AGT-01',
+        name: 'Bin Density & Waste Composition Agent',
+        role: 'Density & Composition Specialist',
+        status: 'ACTIVE',
+        lastAction: 'Monitoring 50 municipal bin sensors & composition profiles',
+        latencyMs: 120,
+        eventsCount: this.agentEvents.filter(e => e.agentName.includes('Bin')).length
+      },
+      {
+        id: 'AGT-02',
+        name: 'Logistics & Dynamic Routing Agent',
+        role: 'Dispatch & Route Optimization Specialist',
+        status: 'ACTIVE',
+        lastAction: 'VRPsolver ready; watching traffic & road closure events',
+        latencyMs: 180,
+        eventsCount: this.agentEvents.filter(e => e.agentName.includes('Routing') || e.agentName.includes('Logistics')).length
+      },
+      {
+        id: 'AGT-03',
+        name: 'Recycling Intelligence & Analytics Agent',
+        role: 'Waste Pattern & Contamination Specialist',
+        status: 'ACTIVE',
+        lastAction: 'Analyzing 30-day zone diversion & anomaly baselines',
+        latencyMs: 140,
+        eventsCount: this.agentEvents.filter(e => e.agentName.includes('Recycling') || e.agentName.includes('Analytics')).length
+      },
+      {
+        id: 'AGT-04',
+        name: 'Civic Campaign & Engagement Agent',
+        role: 'Bilingual Civic Behavior Specialist',
+        status: 'ACTIVE',
+        lastAction: 'Gemini tool ready for Tamil + English campaigns',
+        latencyMs: 210,
+        eventsCount: this.agentEvents.filter(e => e.agentName.includes('Campaign')).length
+      }
+    ];
+
+    this.agentStatuses = defaultAgents;
+  }
+
+  public ensureSystemUsers() {
+    const defaultPasswordHash = bcrypt.hashSync(process.env.DEMO_PASSWORD || 'demo1234', 10);
+    const initialAdminEmail = process.env.INITIAL_ADMIN_EMAIL || 'admin@wastewise.demo';
+    const initialAdminPassword = process.env.INITIAL_ADMIN_PASSWORD || 'demo1234';
+    const initialAdminHash = bcrypt.hashSync(initialAdminPassword, 10);
+    const nowIso = new Date().toISOString();
+
+    const requiredUsers: User[] = [
+      {
+        id: 'USR-01-DEMO',
+        name: 'Municipal Admin',
+        email: initialAdminEmail,
+        role: 'ADMIN',
+        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+        phone: '+91 98765 10002',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: initialAdminHash
+      },
+      {
+        id: 'USR-04-CITIZEN',
+        name: 'Citizen User',
+        email: 'user@wastewise.demo',
+        role: 'USER',
+        avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
+        phone: '+91 98765 10007',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
+      },
+      {
+        id: 'USR-01',
+        name: 'Municipal Admin',
+        email: 'admin@wastewise.gov.in',
+        role: 'ADMIN',
+        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+        phone: '+91 98765 10001',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
+      }
+    ];
+
+    for (const reqUser of requiredUsers) {
+      const idx = this.users.findIndex(u => u.email.toLowerCase() === reqUser.email.toLowerCase());
+      if (idx === -1) {
+        this.users.push(reqUser);
+      } else {
+        // Update passwordHash and roles if missing
+        this.users[idx] = {
+          ...this.users[idx],
+          role: reqUser.role,
+          passwordHash: this.users[idx].passwordHash || reqUser.passwordHash,
+          isActive: this.users[idx].isActive !== undefined ? this.users[idx].isActive : true
+        };
+      }
+    }
     this.saveToDisk();
   }
 
@@ -92,7 +218,11 @@ class DatabaseStore {
             alerts: this.alerts,
             agentStatuses: this.agentStatuses,
             users: this.users,
-            citizenReports: this.citizenReports
+            citizenReports: this.citizenReports,
+            workflowRuns: this.workflowRuns,
+            agentMessages: this.agentMessages,
+            toolCalls: this.toolCalls,
+            humanApprovals: this.humanApprovals
           },
           null,
           2
@@ -394,27 +524,104 @@ class DatabaseStore {
     ];
 
     // 9. Seed Users
+    const defaultPasswordHash = bcrypt.hashSync(process.env.DEMO_PASSWORD || 'demo1234', 10);
+    const nowIso = new Date().toISOString();
+
+    const initialAdminEmail = process.env.INITIAL_ADMIN_EMAIL || 'admin@wastewise.demo';
+    const initialAdminPassword = process.env.INITIAL_ADMIN_PASSWORD || 'demo1234';
+    const initialAdminHash = bcrypt.hashSync(initialAdminPassword, 10);
+
     this.users = [
       {
         id: 'USR-01',
         name: 'Municipal Admin',
         email: 'admin@wastewise.gov.in',
         role: 'ADMIN',
-        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'
+        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+        phone: '+91 98765 10001',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
+      },
+      {
+        id: 'USR-01-DEMO',
+        name: 'Municipal Admin',
+        email: initialAdminEmail,
+        role: 'ADMIN',
+        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+        phone: '+91 98765 10002',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: initialAdminHash
       },
       {
         id: 'USR-02',
         name: 'Chief Dispatcher',
         email: 'dispatcher@wastewise.gov.in',
         role: 'DISPATCHER',
-        avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150'
+        avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
+        phone: '+91 98765 10003',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
+      },
+      {
+        id: 'USR-02-DEMO',
+        name: 'Chief Dispatcher',
+        email: 'dispatcher@wastewise.demo',
+        role: 'DISPATCHER',
+        avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150',
+        phone: '+91 98765 10004',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
       },
       {
         id: 'USR-03',
         name: 'Sustainability Analyst',
         email: 'analyst@wastewise.gov.in',
         role: 'ANALYST',
-        avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150'
+        avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150',
+        phone: '+91 98765 10005',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
+      },
+      {
+        id: 'USR-03-DEMO',
+        name: 'Sustainability Analyst',
+        email: 'analyst@wastewise.demo',
+        role: 'ANALYST',
+        avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150',
+        phone: '+91 98765 10006',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
+      },
+      {
+        id: 'USR-04-CITIZEN',
+        name: 'Citizen User',
+        email: 'user@wastewise.demo',
+        role: 'USER',
+        avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
+        phone: '+91 98765 10007',
+        isActive: true,
+        isEmailVerified: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        passwordHash: defaultPasswordHash
       }
     ];
 
@@ -516,6 +723,51 @@ class DatabaseStore {
       case 'MEDIUM': return 'NORMAL';
       default: return 'LOW';
     }
+  }
+
+  // User Helper Operations with Persistence
+  public getUserByEmail(email: string): User | undefined {
+    if (!email) return undefined;
+    const clean = email.trim().toLowerCase();
+    return this.users.find(u => u.email.toLowerCase() === clean);
+  }
+
+  public getUserById(id: string): User | undefined {
+    return this.users.find(u => u.id === id);
+  }
+
+  public getUserByResetToken(token: string): User | undefined {
+    if (!token) return undefined;
+    return this.users.find(u => u.resetPasswordToken === token);
+  }
+
+  public addUser(user: User): User {
+    const existing = this.getUserByEmail(user.email);
+    if (existing) {
+      throw new Error('An account with this email address already exists.');
+    }
+    this.users.push(user);
+    this.saveToDisk();
+    return user;
+  }
+
+  public updateUser(id: string, updates: Partial<User>): User | undefined {
+    const index = this.users.findIndex(u => u.id === id);
+    if (index === -1) return undefined;
+
+    this.users[index] = {
+      ...this.users[index],
+      ...updates,
+      updatedAt: new Date().toISOString()
+    };
+
+    this.saveToDisk();
+    return this.users[index];
+  }
+
+  public sanitizeUser(user: User): Omit<User, 'passwordHash' | 'resetPasswordToken' | 'resetPasswordExpires'> {
+    const { passwordHash, resetPasswordToken, resetPasswordExpires, ...safeUser } = user;
+    return safeUser;
   }
 }
 

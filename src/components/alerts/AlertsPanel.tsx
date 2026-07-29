@@ -20,7 +20,7 @@ export const AlertsPanel: React.FC<AlertsPanelProps> = ({ alerts }) => {
       </div>
 
       <div className="space-y-3">
-        {alerts.map((alert) => {
+        {(alerts || []).map((alert) => {
           let badgeColor = 'bg-blue-50 text-blue-800 border-blue-200';
           let Icon = Info;
 

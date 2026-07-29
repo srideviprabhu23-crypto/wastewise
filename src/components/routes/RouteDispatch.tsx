@@ -134,12 +134,12 @@ export const RouteDispatch: React.FC<RouteDispatchProps> = ({
                     Optimal Bin Sequence Chain:
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
-                    {route.orderedBins.map((bin, idx) => (
+                    {(route.orderedBins || []).map((bin, idx) => (
                       <React.Fragment key={bin.binId}>
                         <span className="px-2 py-1 rounded bg-slate-100 border border-slate-200 text-slate-900 font-bold">
                           {bin.binId} ({bin.fillLevel}%)
                         </span>
-                        {idx < route.orderedBins.length - 1 && (
+                        {idx < (route.orderedBins || []).length - 1 && (
                           <span className="text-amber-600 font-bold">➔</span>
                         )}
                       </React.Fragment>
