@@ -70,7 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems = allNavItems.filter(item => item.roles.includes(userRole));
 
   return (
-    <aside className="w-64 bg-white border-r border-slate-200 text-slate-700 flex flex-col justify-between shrink-0 min-h-[calc(100vh-65px)] shadow-xs">
+    <aside className="hidden lg:flex w-64 bg-white border-r border-slate-200 text-slate-700 flex-col justify-between shrink-0 min-h-[calc(100vh-65px)] shadow-xs">
       <div className="p-3 space-y-1">
         <div className="px-3 py-2 text-[11px] font-bold text-slate-400 tracking-wider uppercase">
           Municipal Operations

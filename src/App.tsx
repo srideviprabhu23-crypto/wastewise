@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Header } from './components/common/Header.js';
 import { Sidebar } from './components/common/Sidebar.js';
+import { MobileNavigation } from './components/common/MobileNavigation.js';
 import { ControlDashboard } from './components/dashboard/ControlDashboard.js';
 import { CityMap } from './components/map/CityMap.js';
 import { BinManagement } from './components/bins/BinManagement.js';
@@ -50,6 +51,7 @@ export default function App() {
 
   const [demoActive, setDemoActive] = useState(false);
   const [demoStepInfo, setDemoStepInfo] = useState<{ stepNumber: number; stepName: string; description: string } | null>(null);
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
 
   // Authenticate session on startup
   useEffect(() => {
@@ -284,9 +286,10 @@ export default function App() {
         demoStepInfo={demoStepInfo}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
+        onOpenMobileDrawer={() => setIsMobileDrawerOpen(true)}
       />
 
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
         <Sidebar
           activeTab={activeTab}
           setActiveTab={setActiveTab}
@@ -296,7 +299,34 @@ export default function App() {
           userRole={currentRole}
         />
 
-        <main className="flex-1 overflow-y-auto bg-slate-50">
+        <MobileNavigation
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          criticalBinsCount={criticalBinsCount}
+          pendingRoutesCount={pendingRoutesCount}
+          pendingReportsCount={pendingReportsCount}
+          userRole={currentRole}
+          setRole={(role) => {
+            setRole(role);
+            if (currentUser) {
+              setCurrentUser({ ...currentUser, role });
+            }
+          }}
+          currentUser={currentUser}
+          onLogout={async () => {
+            await api.logout();
+            setCurrentUser(null);
+            setShowLoginPage(true);
+          }}
+          alerts={alerts}
+          onStartDemo={handleStartDemo}
+          demoActive={demoActive}
+          demoStepInfo={demoStepInfo}
+          isDrawerOpen={isMobileDrawerOpen}
+          setIsDrawerOpen={setIsMobileDrawerOpen}
+        />
+
+        <main className="flex-1 overflow-y-auto bg-slate-50 pb-20 lg:pb-0">
           {activeTab === 'dashboard' && (
             <ControlDashboard
               bins={bins}
